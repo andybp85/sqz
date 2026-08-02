@@ -637,11 +637,22 @@ impl McpServer {
         let (compressed_data, tokens_compressed) = self.compress_cached(&raw)?;
         self.log_compression(&request.tool_id, tokens_original, tokens_compressed);
 
+        // A metacharacter-bearing pattern searched literally is the tool's
+        // one silent failure mode: an agent that meant regex gets 0 matches
+        // that read as "the code doesn't exist". Say so loudly instead.
+        let literal_note = if regex.is_none() && has_regex_metachars(pattern) {
+            "\nnote: pattern contains regex metacharacters but was searched \
+             as a LITERAL substring; pass `regex: true` for regex mode"
+        } else {
+            ""
+        };
+
         let output = format!(
-            "[sqz_grep pattern={:?} root={} matches={}]\n{}",
+            "[sqz_grep pattern={:?} root={} matches={}]{}\n{}",
             pattern,
             root.display(),
             matches.len(),
+            literal_note,
             compressed_data
         );
 
@@ -1288,6 +1299,20 @@ fn list_dir_recursive(
 /// Stops after `max_matches` — there's no point flooding the agent with
 /// thousands of hits, and if they really need that many they should use
 /// the native ripgrep via Bash (which gets hooked and compressed anyway).
+/// True when `pattern` contains characters that would behave as regex
+/// metacharacters. `.` is deliberately excluded: dotted literals
+/// (`values.prefix`, file names) are common in agent searches, and a
+/// literal dot still matches itself under regex, so the false-negative
+/// risk that motivates the warning doesn't apply.
+fn has_regex_metachars(pattern: &str) -> bool {
+    pattern.chars().any(|c| {
+        matches!(
+            c,
+            '|' | '(' | ')' | '[' | ']' | '{' | '}' | '*' | '+' | '?' | '^' | '$' | '\\'
+        )
+    })
+}
+
 fn grep_walk(
     root: &std::path::Path,
     needle: &str,
@@ -2320,6 +2345,81 @@ complexity_threshold = 0.4
         let err = result.unwrap_err().to_string();
         assert!(err.contains("sqz_grep"));
         assert!(err.contains("invalid regex"));
+    }
+
+    #[test]
+    fn test_sqz_grep_warns_when_metachar_pattern_searched_literally() {
+        // Regression: pattern "prefix|0..<1|..<12" without `regex: true`
+        // is searched as one literal substring and returns 0 matches —
+        // which reads as "the code doesn't exist". The output must warn
+        // that the search was literal so the agent can escalate instead
+        // of concluding a false negative.
+        let (mut server, dir) = make_server();
+        std::fs::write(
+            dir.path().join("view.swift"),
+            "let shown = values.prefix(12)\n",
+        )
+        .unwrap();
+
+        let req = ToolCallRequest {
+            tool_id: "sqz_grep".to_string(),
+            input: serde_json::json!({
+                "pattern": "prefix|0..<1|..<12",
+                "path": dir.path().to_string_lossy(),
+            }),
+            intent: None,
+        };
+        let resp = server.handle_tool_call(req).expect("grep should succeed");
+        assert!(resp.output.contains("matches=0"));
+        assert!(
+            resp.output.contains("LITERAL"),
+            "0-match on a metachar pattern must warn the search was literal; got: {}",
+            resp.output
+        );
+        assert!(
+            resp.output.contains("regex: true"),
+            "warning must name the escape hatch; got: {}",
+            resp.output
+        );
+    }
+
+    #[test]
+    fn test_sqz_grep_no_warning_for_plain_literal_or_regex_mode() {
+        let (mut server, dir) = make_server();
+        std::fs::write(dir.path().join("t.rs"), "fn my_test() {}\n").unwrap();
+
+        // Plain literal pattern: no metacharacters, no warning.
+        let req = ToolCallRequest {
+            tool_id: "sqz_grep".to_string(),
+            input: serde_json::json!({
+                "pattern": "my_test",
+                "path": dir.path().to_string_lossy(),
+            }),
+            intent: None,
+        };
+        let resp = server.handle_tool_call(req).expect("grep should succeed");
+        assert!(
+            !resp.output.contains("LITERAL"),
+            "plain pattern must not warn; got: {}",
+            resp.output
+        );
+
+        // Regex mode: metacharacters are honored, so no warning either.
+        let req = ToolCallRequest {
+            tool_id: "sqz_grep".to_string(),
+            input: serde_json::json!({
+                "pattern": r"fn \w+_test",
+                "path": dir.path().to_string_lossy(),
+                "regex": true,
+            }),
+            intent: None,
+        };
+        let resp = server.handle_tool_call(req).expect("grep should succeed");
+        assert!(
+            !resp.output.contains("LITERAL"),
+            "regex mode must not warn; got: {}",
+            resp.output
+        );
     }
 
     #[test]

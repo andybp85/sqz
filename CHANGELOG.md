@@ -5,6 +5,19 @@ All notable changes to sqz will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`sqz_grep` silent literal fallback** — a pattern containing regex
+  metacharacters (e.g. `prefix|0..<1|..<12`) searched without `regex: true`
+  now appends a loud note to the output header stating the search was
+  literal and naming the `regex: true` escape hatch. Previously the 0-match
+  result was indistinguishable from "the code doesn't exist" — a silent
+  false negative — and the empty output was even dedup-cached to the
+  empty-content `§ref§` hash. `.` is excluded from the metacharacter check
+  since dotted literals are common and match themselves under regex anyway.
+
 ## [1.3.0] — 2026-06-21
 
 ### Added

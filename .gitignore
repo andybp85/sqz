@@ -6,6 +6,8 @@ Cargo.lock
 # IDE
 .idea/
 .vscode/
+.memsearch/
+.firecrawl/
 *.swp
 *.swo
 *~
