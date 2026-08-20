@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] — 2026-08-20
+
+### Added
+
+- **`compression.post_transforms` preset key** — gates the lossy post-stage
+  transforms (JSON projection, RLE, sliding-window dedup, entropy truncation,
+  token pruning). Omitting it keeps them enabled, matching prior behavior.
+
 ### Fixed
 
 - **Safe mode dropped content** — `--mode safe` (and the verifier's safe-mode
