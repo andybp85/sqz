@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-08-20
+
+Major because 1.6.3 documented "unset `compression.post_transforms` means
+enabled, existing presets behave as before" — this release reverses that
+default and removes the hook path's documented pressure escalation. If you
+relied on default-mode segment omission, opt back in with `--mode aggressive`
+or `post_transforms.enabled = true` in your preset.
+
 ### Added
 
 - **Ref-backed segment omission** — entropy truncation now replaces each

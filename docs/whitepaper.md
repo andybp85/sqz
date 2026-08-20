@@ -70,7 +70,7 @@ Inspired by research on adaptive compression rate allocation [9, 10], sqz dynami
 
 This implements the core finding from ACC-RAG [10] that static compression rates are suboptimal: early in a session detail preservation matters more, while late in a session token scarcity demands harder compression.
 
-> **Revised (1.7):** pressure-based escalation to aggressive mode was removed from the hook path. Aggressive mode's
+> **Revised (2.0):** pressure-based escalation to aggressive mode was removed from the hook path. Aggressive mode's
 > post transforms drop whole segments with no `sqz expand` handle, and the hook's consumer cannot opt in or out — in
 > practice escalation meant hooked commands lost content non-deterministically under load
 > (see `docs/evidence-bcst-1.6.3.md`). Lossy compression is now reachable only via explicit `--mode aggressive`;
