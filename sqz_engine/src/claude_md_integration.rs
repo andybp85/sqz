@@ -141,8 +141,10 @@ content it points at, resolve it. Three equivalent ways:
 - Shell: `{sqz_path} expand a1b2c3d4` (or paste the whole token
   `{sqz_path} expand §ref:a1b2c3d4§`).
 - MCP tool: call `expand` with `{{ \"prefix\": \"a1b2c3d4\" }}`.
-- To get uncompressed output for one command: prefix it with
-  `SQZ_NO_DEDUP=1` (e.g. `SQZ_NO_DEDUP=1 git log | sqz compress`).
+- To stop `§ref:` tokens for one command: prefix it with `SQZ_NO_DEDUP=1`
+  (e.g. `SQZ_NO_DEDUP=1 git log | sqz compress`). This suppresses dedup
+  refs only. It does **not** stop sqz dropping lines as \"low-information
+  segments\", so it is not a way to get byte-exact output.
 
 If the compressed output is actively making the task harder (looping
 on refs, small retries replacing one big read), call the `passthrough`
