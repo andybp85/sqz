@@ -250,7 +250,8 @@ impl SqzEngine {
     ) -> Result<CompressedContent> {
         use crate::preset::{
             CompressionConfig, CondenseConfig, CustomTransformsConfig, BudgetConfig,
-            ModelConfig, PresetMeta, TerseModeConfig, TerseLevel, ToolSelectionConfig,
+            ModelConfig, PostTransformsConfig, PresetMeta, TerseModeConfig, TerseLevel,
+            ToolSelectionConfig,
         };
 
         let safe_preset = Preset {
@@ -270,6 +271,7 @@ impl SqzEngine {
                 truncate_strings: None,
                 collapse_arrays: None,
                 custom_transforms: Some(CustomTransformsConfig { enabled: false }),
+                post_transforms: Some(PostTransformsConfig { enabled: false }),
             },
             tool_selection: ToolSelectionConfig {
                 max_tools: 5,
@@ -533,6 +535,48 @@ mod tests {
         let engine = SqzEngine::new().unwrap();
         let result = engine.compress(r#"{"name":"Alice","age":30}"#).unwrap();
         assert!(result.data.starts_with("TOON:"), "JSON should be TOON-encoded");
+    }
+
+    #[test]
+    fn test_compress_with_mode_safe_preserves_all_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("store.db");
+        let engine = SqzEngine::with_preset_and_store(Preset::default(), &store_path).unwrap();
+
+        // Multi-paragraph markdown over 500 bytes with segments of differing
+        // entropy — the shape that trips the entropy truncator's median cut.
+        let input = "\
+- Session state (`projects/`, `history.jsonl`, `shell-snapshots/`) is large, and the harness rewrites it constantly.
+- `python/` is the shared skills venv. Its pinned lock lives in `skills/managing-python-env/requirements.txt`.
+- `platform.md` and `settings.local.json` hold machine-local or private values.
+
+`plans/` is also untracked: plan mode writes it with generated filenames, and those plans usually describe other
+repositories. Authored plans for this one go in `docs/plans/`.
+
+## Setting up a new machine
+
+1. Clone this repository to `~/.claude`.
+1. Clone the skills repository into `~/.claude/skills`.
+1. Build the Python venv:
+
+    ```bash
+    python3 -m venv ~/.claude/python    # any Python >= 3.13
+    ```
+
+1. Point every repository on the machine at the hook dispatcher:
+";
+        assert!(input.len() > 500, "fixture must cross the post-transform size gate");
+
+        let result = engine
+            .compress_with_mode(input, crate::confidence_router::CompressionMode::Safe)
+            .unwrap();
+        for line in input.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(
+                result.data.contains(line),
+                "safe mode dropped line: {line:?}\noutput:\n{}",
+                result.data
+            );
+        }
     }
 
     #[test]

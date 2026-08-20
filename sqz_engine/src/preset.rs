@@ -162,6 +162,18 @@ pub struct CompressionConfig {
     pub truncate_strings: Option<TruncateStringsConfig>,
     pub collapse_arrays: Option<CollapseArraysConfig>,
     pub custom_transforms: Option<CustomTransformsConfig>,
+    /// Lossy post-stage transforms applied after the configured stages:
+    /// JSON projection, RLE, sliding-window dedup, entropy truncation, and
+    /// token pruning. `None` means enabled (the standard pipeline). Safe
+    /// mode disables them — a dropped segment has no `sqz expand` handle,
+    /// so "preserve everything" must not reach those paths.
+    #[serde(default)]
+    pub post_transforms: Option<PostTransformsConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostTransformsConfig {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -399,6 +411,7 @@ impl Default for Preset {
                     summary_template: "... and {remaining} more items".to_string(),
                 }),
                 custom_transforms: Some(CustomTransformsConfig { enabled: true }),
+                post_transforms: Some(PostTransformsConfig { enabled: true }),
             },
             tool_selection: ToolSelectionConfig {
                 max_tools: 5,
@@ -535,6 +548,7 @@ mod tests {
                     truncate_strings: None,
                     collapse_arrays: None,
                     custom_transforms: None,
+                    post_transforms: None,
                 },
                 tool_selection,
                 budget,

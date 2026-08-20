@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Safe mode dropped content** — `--mode safe` (and the verifier's safe-mode
+  fallback) ran the lossy post-stage transforms — JSON projection, RLE,
+  sliding-window dedup, entropy truncation, token pruning — because that block
+  was gated only on content length, never on the preset. Non-JSON input over
+  500 bytes lost whole segments to `[N low-information segments omitted]`
+  while the banner claimed "preserving all content", and a dropped segment has
+  no `sqz expand` handle. Post-stage transforms are now preset-gated via a new
+  `compression.post_transforms.enabled` key (default: enabled, so existing
+  presets and default mode behave as before); the safe preset disables them,
+  making safe mode return long prose byte-identical.
+
 - **`sqz_grep` silent literal fallback** — a pattern containing regex
   metacharacters (e.g. `prefix|0..<1|..<12`) searched without `regex: true`
   now appends a loud note to the output header stating the search was

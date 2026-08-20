@@ -103,13 +103,20 @@ impl CompressionPipeline {
             }
         }
 
-        // Post-stage processing: apply advanced compression techniques
+        // Post-stage processing: apply advanced compression techniques.
+        // These are lossy (a dropped segment has no §ref§ handle), so they
+        // are gated by the preset — safe mode disables them entirely.
+        let post_transforms = preset
+            .compression
+            .post_transforms
+            .as_ref()
+            .is_none_or(|c| c.enabled);
 
         let is_json = ToonEncoder::is_json(&content.raw);
 
         // JSON projection: strip internal/debug fields, empty collections,
         // deep nesting, and redundant timestamps before other JSON processing
-        if is_json && content.raw.len() > 100 {
+        if post_transforms && is_json && content.raw.len() > 100 {
             let proj_config = crate::json_projection::ProjectionConfig::default();
             if let Ok(proj_result) = crate::json_projection::project_json(&content.raw, &proj_config) {
                 if proj_result.fields_removed > 0 {
@@ -121,7 +128,7 @@ impl CompressionPipeline {
 
         // RLE: collapse repeated patterns in non-JSON content (generalizes condense)
         // Only apply when content is long enough to benefit
-        if !is_json && content.raw.len() > 200 {
+        if post_transforms && !is_json && content.raw.len() > 200 {
             if let Ok(rle_result) = crate::rle_compressor::rle_compress(&content.raw, 3) {
                 if rle_result.runs_collapsed > 0 {
                     // Safety check: verify critical markers are preserved
@@ -136,7 +143,7 @@ impl CompressionPipeline {
         }
 
         // Sliding window dedup: catch repeated substrings across non-adjacent lines
-        if !is_json && content.raw.len() > 300 {
+        if post_transforms && !is_json && content.raw.len() > 300 {
             if let Ok(sw_result) = crate::rle_compressor::sliding_window_dedup(&content.raw, 4) {
                 if sw_result.dedup_count > 0 {
                     // Safety check: verify critical markers are preserved
@@ -151,7 +158,7 @@ impl CompressionPipeline {
         }
 
         // Entropy-weighted truncation for long non-JSON content
-        if !is_json && content.raw.len() > 500 {
+        if post_transforms && !is_json && content.raw.len() > 500 {
             if let Ok(trunc_result) = self.entropy_truncator.truncate_string(&content.raw) {
                 if trunc_result.segments_dropped > 0 {
                     content.raw = trunc_result.text;
@@ -161,7 +168,7 @@ impl CompressionPipeline {
         }
 
         // Token pruning for prose content (non-JSON, non-code)
-        if !is_json && content.raw.len() > 100 && looks_like_prose(&content.raw) {
+        if post_transforms && !is_json && content.raw.len() > 100 && looks_like_prose(&content.raw) {
             if let Ok(prune_result) = self.token_pruner.prune(&content.raw) {
                 if prune_result.tokens_removed > 0 {
                     content.raw = prune_result.text;
@@ -460,6 +467,7 @@ mod tests {
                     summary_template: "... and {remaining} more items".into(),
                 }),
                 custom_transforms: Some(CustomTransformsConfig { enabled: true }),
+                post_transforms: None,
             },
             tool_selection: ToolSelectionConfig {
                 max_tools: 5,
@@ -501,6 +509,30 @@ mod tests {
         let mut sorted = priorities.clone();
         sorted.sort();
         assert_eq!(priorities, sorted);
+    }
+
+    #[test]
+    fn compress_post_transforms_disabled_preserves_long_text() {
+        let mut preset = default_preset();
+        preset.compression.post_transforms =
+            Some(crate::preset::PostTransformsConfig { enabled: false });
+        let pipeline = CompressionPipeline::new(&preset);
+
+        // Long enough (>500 bytes) to cross every post-transform size gate,
+        // with paragraphs of differing entropy so the truncator would cut.
+        let varied = "The quick brown fox jumps over the lazy dog with many different words.";
+        let repetitive = "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa";
+        let text = format!("{varied}\n\n{repetitive}\n\n{varied} again\n\n{repetitive} tail\n\n{varied} once more\n\n{repetitive} end\n\n{varied} final");
+        assert!(text.len() > 500);
+
+        let result = pipeline.compress(&text, &ctx(), &preset).unwrap();
+        assert_eq!(result.data, text);
+        for stage in ["entropy_truncate", "token_prune", "rle", "sliding_window_dedup"] {
+            assert!(
+                !result.stages_applied.contains(&stage.to_owned()),
+                "post transform {stage} ran while disabled"
+            );
+        }
     }
 
     #[test]
