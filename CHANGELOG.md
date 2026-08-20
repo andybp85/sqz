@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Ref-backed segment omission** — entropy truncation now replaces each
+  dropped segment with an inline `§ref:HASH§` marker (SHA-256 of the segment)
+  instead of a bare `[N low-information segments omitted]` count, and the
+  engine stores every dropped segment in the dedup cache. `sqz expand <hash>`
+  recovers the exact bytes — the same contract as dedup refs. Token pruning
+  still removes words with no handle, which is one reason lossy transforms
+  stay opt-in.
+
 ### Changed
 
 - **Lossy segment omission is now strictly opt-in** — the lossy post-stage
@@ -27,6 +37,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metric stays in the session store but no longer selects the mode.
 
 ### Fixed
+
+- **Verifier never fired on segment loss** — whole vanished sections tripped
+  at most one of seven averaged checks, so confidence stayed above the 0.6
+  fallback threshold and no banner appeared (`docs/evidence-bcst-1.6.3.md`).
+  A new whole-segment-loss sentinel flags any contiguous run of input lines
+  with no surviving trace and caps confidence at 0.5, forcing the safe-mode
+  fallback. It runs on the paths that promise losslessness (default, auto,
+  safe — via `Verifier::verify_lossless`); aggressive mode and formatter
+  output use the tolerant `Verifier::verify`, since elision there is the
+  point.
 
 - **Generated CLAUDE.md overstated `SQZ_NO_DEDUP=1`** — the Claude Code
   integration template claimed the variable gives "uncompressed output"; it

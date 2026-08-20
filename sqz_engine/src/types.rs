@@ -149,6 +149,12 @@ pub struct CompressedContent {
     /// Verifier result — `None` if the verify pass was skipped.
     #[serde(default)]
     pub verify: Option<VerifyResult>,
+    /// Segments dropped by entropy truncation, in input order. Each left a
+    /// `§ref:HASH§` marker in `data`; whoever owns a cache store must persist
+    /// these so `sqz expand` can resolve the markers (the engine does this
+    /// for every path it owns). Empty on lossless paths.
+    #[serde(default)]
+    pub dropped_segments: Vec<crate::entropy_truncator::DroppedSegment>,
 }
 
 // --- Session types ---

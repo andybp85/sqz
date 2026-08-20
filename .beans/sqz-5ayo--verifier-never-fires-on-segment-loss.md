@@ -1,10 +1,11 @@
 ---
 # sqz-5ayo
 title: Verifier never fires on segment loss
-status: todo
+status: completed
 type: bug
+priority: normal
 created_at: 2026-08-20T20:15:13Z
-updated_at: 2026-08-20T20:15:13Z
+updated_at: 2026-08-20T21:10:41Z
 ---
 
 Split from sqz-bcst checkbox 2, settled by post-fix evidence in docs/evidence-bcst-1.6.3.md (measured on 1.6.3 at 9acc1a8).
@@ -13,7 +14,11 @@ Not a scoring problem: on runs where `default`/`auto` dropped 10 lines of ~/.cla
 
 Independent of the sqz-bcst design decision: even if omission is gated out of the hook/default path, `aggressive` still omits, so the verifier must catch it regardless.
 
-- [ ] Regression test first: 19-line fixture from docs/evidence-bcst-1.6.3.md § Reproduction; assert verifier banner/fallback fires when `default` drops the fenced block + heading
-- [ ] Trace whether `sqz_engine/src/engine.rs:156` is reached after `entropy_truncator.rs:157-176` runs
-- [ ] Fix: verifier must detect whole-segment loss (not just token-level drift)
-- [ ] Testability: session-pressure escalation (`sqz/src/cli_proxy.rs:331`) makes repros non-deterministic — consider an env override to pin pressure
+- [x] Regression test first: `verify_flags_whole_segment_loss` (plus intact/truncation/diff tolerance tests) — watched fail, then green
+- [x] Traced: verify WAS reached — segment loss tripped at most one of seven averaged checks (6/7 = 0.86 > 0.6 threshold), so no fallback and no banner
+- [x] Fix: whole-segment-loss sentinel (run of >=2 lost lines, or one lost line >=25 chars; JSON/diff exempt) caps confidence at 0.5. Split API: verify_lossless (default/auto/safe) vs verify (aggressive/formatters, where elision is intended)
+- [x] Testability: moot — pressure escalation was removed from the hook path in 96b82eb, so pressure no longer selects modes and repros are deterministic
+
+## Summary of Changes
+
+Added a whole-segment-loss sentinel to the verifier: contiguous input lines with no surviving trace (first-40-chars probe; short/blank/ANSI lines neutral; JSON and diffs exempt) cap confidence at 0.5, forcing safe-mode fallback. Scoped via a split API — `Verifier::verify_lossless` on the paths that promise losslessness (default, auto, safe), tolerant `Verifier::verify` for aggressive mode and formatter output. Four new tests, each watched fail first.

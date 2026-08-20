@@ -1309,6 +1309,7 @@ mod tests {
             compression_ratio: 0.2,
             provenance: crate::types::Provenance::default(),
             verify: None,
+            dropped_segments: vec![],
         };
 
         store.save_cache_entry("abc123", &entry).unwrap();

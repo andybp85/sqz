@@ -162,11 +162,17 @@ pub struct CompressionConfig {
     pub truncate_strings: Option<TruncateStringsConfig>,
     pub collapse_arrays: Option<CollapseArraysConfig>,
     pub custom_transforms: Option<CustomTransformsConfig>,
-    /// Lossy post-stage transforms applied after the configured stages:
-    /// JSON projection, RLE, sliding-window dedup, entropy truncation, and
-    /// token pruning. A dropped segment has no `sqz expand` handle, so these
-    /// are strictly opt-in: `None` means disabled. Aggressive mode (or an
+    /// Lossy post-stage transforms applied after the configured stages.
+    /// Strictly opt-in: `None` means disabled. Aggressive mode (or an
     /// explicit `enabled = true` in a preset file) turns them on.
+    ///
+    /// When enabled, each transform additionally gates on input size
+    /// (`pipeline.rs`): JSON projection >100 bytes (JSON only), RLE >200,
+    /// sliding-window dedup >300, entropy truncation >500, token pruning
+    /// >100 bytes of prose. Entropy truncation replaces each dropped
+    /// segment with a `§ref:HASH§` marker resolvable via `sqz expand`;
+    /// token pruning removes words with no such handle, which is why
+    /// these never run without the opt-in.
     #[serde(default)]
     pub post_transforms: Option<PostTransformsConfig>,
 }

@@ -259,6 +259,7 @@ impl<'a> SessionContinuityManager<'a> {
             compression_ratio: 1.0,
             provenance: crate::types::Provenance::default(),
             verify: None,
+            dropped_segments: vec![],
         };
         let hash = format!("snapshot:{session_id}");
         self.store.save_cache_entry(&hash, &compressed)?;

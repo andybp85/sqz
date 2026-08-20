@@ -949,6 +949,7 @@ mod tests {
             compression_ratio: 0.1,
             provenance: Default::default(),
             verify: None,
+            dropped_segments: vec![],
         };
         store
             .save_cache_entry_with_original(
@@ -993,6 +994,7 @@ mod tests {
             compression_ratio: 0.04,
             provenance: Default::default(),
             verify: None,
+            dropped_segments: vec![],
         };
         // Deliberately use the legacy save_cache_entry (no original).
         let hash = format!("deadbeef{}", "0".repeat(56));

@@ -159,11 +159,15 @@ impl CompressionPipeline {
             }
         }
 
-        // Entropy-weighted truncation for long non-JSON content
+        // Entropy-weighted truncation for long non-JSON content. Dropped
+        // segments leave inline §ref§ markers; their content flows out via
+        // `dropped_segments` for the caller to persist (sqz-oomz).
+        let mut dropped_segments = Vec::new();
         if post_transforms && !is_json && content.raw.len() > 500 {
             if let Ok(trunc_result) = self.entropy_truncator.truncate_string(&content.raw) {
                 if trunc_result.segments_dropped > 0 {
                     content.raw = trunc_result.text;
+                    dropped_segments = trunc_result.dropped_segments;
                     stages_applied.push("entropy_truncate".to_owned());
                 }
             }
@@ -230,6 +234,7 @@ impl CompressionPipeline {
             compression_ratio,
             provenance: crate::types::Provenance::default(),
             verify: None,
+            dropped_segments,
         })
     }
 

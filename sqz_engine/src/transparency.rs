@@ -133,6 +133,7 @@ mod tests {
                 checks_failed: vec![],
                 fallback_triggered: false,
             }),
+            dropped_segments: vec![],
         }
     }
 

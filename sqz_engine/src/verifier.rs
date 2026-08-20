@@ -27,12 +27,28 @@ const FALLBACK_THRESHOLD: f64 = 0.6;
 pub struct Verifier;
 
 impl Verifier {
-    /// Run all invariant checks on `original` → `compressed`.
+    /// Run the invariant checks on `original` → `compressed`, tolerating
+    /// intended elision (formatter output, aggressive-mode omission).
     ///
     /// Returns a `VerifyResult` with confidence score and check details.
     /// If `result.confidence < FALLBACK_THRESHOLD`, the caller should
     /// re-compress with a safer preset.
     pub fn verify(original: &str, compressed: &str) -> VerifyResult {
+        Self::verify_impl(original, compressed, false)
+    }
+
+    /// Run all invariant checks plus the whole-segment-loss sentinel.
+    ///
+    /// For paths that promise segment-level losslessness — default/auto mode
+    /// and the safe fallback, where no lossy transform is configured, so any
+    /// vanished segment is a bug, not a choice (sqz-5ayo). Aggressive mode
+    /// and formatter output use [`Self::verify`], which tolerates intended
+    /// elision.
+    pub fn verify_lossless(original: &str, compressed: &str) -> VerifyResult {
+        Self::verify_impl(original, compressed, true)
+    }
+
+    fn verify_impl(original: &str, compressed: &str, segment_check: bool) -> VerifyResult {
         let mut passed = Vec::new();
         let mut failed = Vec::new();
 
@@ -235,6 +251,61 @@ impl Verifier {
             }
         }
 
+        // Check 8: Whole-segment loss — contiguous input lines with no
+        // surviving trace in the output (bug sqz-5ayo: entropy truncation
+        // dropped whole sections while tripping at most one of the seven
+        // checks above, so confidence averaged out above threshold).
+        //
+        // Scope: non-JSON, non-diff input. JSON is restructured by TOON/dict
+        // encoding (json_keys guards it); diff context is folded by design
+        // (diff_hunks guards it). A line "survives" when the first 40 chars
+        // of its trimmed text appear anywhere in the output — that tolerates
+        // condense (survivor line still present), truncate_strings (head
+        // survives), and dedup substitution of repeats. Lines that are
+        // short (<6 chars), blank, or carry ANSI escapes are neutral: they
+        // neither count as lost nor break a lost run.
+        let is_jsonish = orig_trimmed.starts_with('{') || orig_trimmed.starts_with('[');
+        let is_diff = original.lines().any(|l| l.starts_with("@@"))
+            || original.starts_with("diff --git");
+        if !segment_check {
+            // Caller expects elision (aggressive mode, formatters) — the
+            // sentinel would flag intended omission.
+        } else if is_jsonish || is_diff {
+            passed.push("segment_loss".to_string());
+        } else {
+            let mut current_run = 0usize;
+            let mut max_run = 0usize;
+            let mut longest_lost_line = 0usize;
+            let mut lost_lines = 0usize;
+            for line in original.lines() {
+                let t = line.trim();
+                if t.len() < 6 || t.contains('\u{1b}') {
+                    continue; // neutral: doesn't count, doesn't break a run
+                }
+                let probe: String = t.chars().take(40).collect();
+                if compressed.contains(probe.as_str()) {
+                    current_run = 0;
+                } else {
+                    current_run += 1;
+                    lost_lines += 1;
+                    max_run = max_run.max(current_run);
+                    longest_lost_line = longest_lost_line.max(t.chars().count());
+                }
+            }
+            // A run of ≥2 consecutive lost lines, or any single lost line
+            // long enough to carry an instruction, is a vanished segment.
+            if max_run >= 2 || longest_lost_line >= 25 {
+                failed.push((
+                    "segment_loss".to_string(),
+                    format!(
+                        "{lost_lines} line(s) vanished with no surviving trace (longest run: {max_run})"
+                    ),
+                ));
+            } else {
+                passed.push("segment_loss".to_string());
+            }
+        }
+
         // Compute confidence: ratio of passed checks to total checks.
         //
         // Special case: preservation is a "sentinel" check. If it fails, the
@@ -252,6 +323,13 @@ impl Verifier {
         };
         let preservation_failed = failed.iter().any(|(k, _)| k == "preservation");
         if preservation_failed {
+            confidence = confidence.min(0.5);
+        }
+        // Segment loss is likewise a sentinel: a vanished section is
+        // unrecoverable (no `sqz expand` handle), so it must force the
+        // fallback regardless of how many other checks pass.
+        let segment_loss_failed = failed.iter().any(|(k, _)| k == "segment_loss");
+        if segment_loss_failed {
             confidence = confidence.min(0.5);
         }
 
@@ -581,6 +659,95 @@ mod tests {
         let result = Verifier::verify(original, compressed);
         assert!(!result.passed);
         assert!(result.checks_failed.iter().any(|(k, _)| k == "error_lines"));
+    }
+
+    /// Prose with distinct multi-line segments, blank-line separated —
+    /// the shape entropy truncation operates on.
+    const SEGMENTED_PROSE: &str = "\
+The first paragraph talks about configuring the deployment pipeline for staging environments.
+It continues with details about rollback procedures and health checks after each release.
+
+## Setting up a new machine
+
+    ```bash
+    python3 -m venv ~/.claude/python    # any Python >= 3.13
+    ```
+
+The closing paragraph summarizes the maintenance schedule and the escalation contacts list.
+";
+
+    #[test]
+    fn verify_flags_whole_segment_loss() {
+        // Bug sqz-5ayo: on 1.6.3, whole vanished sections tripped at most one
+        // of seven checks, so confidence averaged out above threshold and no
+        // fallback fired. Segment loss must be a sentinel like preservation.
+        let compressed = "\
+The first paragraph talks about configuring the deployment pipeline for staging environments.
+It continues with details about rollback procedures and health checks after each release.
+
+The closing paragraph summarizes the maintenance schedule and the escalation contacts list.
+";
+        let result = Verifier::verify_lossless(SEGMENTED_PROSE, compressed);
+        assert!(
+            result.checks_failed.iter().any(|(k, _)| k == "segment_loss"),
+            "segment_loss not flagged; failed: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            result.fallback_triggered,
+            "segment loss must trigger fallback; confidence={:.2}",
+            result.confidence
+        );
+    }
+
+    #[test]
+    fn verify_segment_check_passes_on_intact_output() {
+        let result = Verifier::verify_lossless(SEGMENTED_PROSE, SEGMENTED_PROSE);
+        assert!(
+            !result.checks_failed.iter().any(|(k, _)| k == "segment_loss"),
+            "segment_loss false positive on identical output"
+        );
+        assert!(!result.fallback_triggered);
+    }
+
+    #[test]
+    fn verify_segment_check_tolerates_line_truncation() {
+        // truncate_strings keeps the head of a long line; a surviving prefix
+        // is not segment loss.
+        let long = format!("prefix that stays put {}", "x".repeat(600));
+        let original = format!("first line of ordinary content here\n{long}\nlast line of ordinary content here\n");
+        let truncated: String = long.chars().take(500).collect();
+        let compressed = format!("first line of ordinary content here\n{truncated}\nlast line of ordinary content here\n");
+        let result = Verifier::verify_lossless(&original, &compressed);
+        assert!(
+            !result.checks_failed.iter().any(|(k, _)| k == "segment_loss"),
+            "segment_loss false positive on truncated-but-surviving line"
+        );
+    }
+
+    #[test]
+    fn verify_segment_check_skips_git_diffs() {
+        // git_diff_fold intentionally drops context lines; the diff_hunks
+        // check guards what matters in a diff.
+        let original = "\
+diff --git a/src/main.rs b/src/main.rs
+@@ -1,5 +1,5 @@
+ context line that will be folded away entirely by design
+ another context line that also disappears from the output
+-old line removed here
++new line added here
+";
+        let compressed = "\
+diff --git a/src/main.rs b/src/main.rs
+@@ -1,5 +1,5 @@
+-old line removed here
++new line added here
+";
+        let result = Verifier::verify_lossless(original, compressed);
+        assert!(
+            !result.checks_failed.iter().any(|(k, _)| k == "segment_loss"),
+            "segment_loss must not fire on folded diff context"
+        );
     }
 
     #[test]

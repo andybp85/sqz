@@ -145,9 +145,12 @@ impl SqzEngine {
 
         // Step 3: Compress with the configured pipeline
         let mut result = pipeline.compress(input, &ctx, &preset)?;
+        // A preset may opt into lossy transforms; keep their refs resolvable.
+        self.store_dropped_segments(&result);
 
-        // Step 4: Verify invariants
-        let verify = Verifier::verify(input, &result.data);
+        // Step 4: Verify invariants. Default/auto configures no lossy
+        // transform, so segment-level losslessness is part of the promise.
+        let verify = Verifier::verify_lossless(input, &result.data);
         let fallback = verify.fallback_triggered;
         result.verify = Some(verify);
 
@@ -212,6 +215,7 @@ impl SqzEngine {
                     compression_ratio: 1.0,
                     provenance: crate::types::Provenance::default(),
                     verify: None,
+                    dropped_segments: vec![],
                 }
             }
         }
@@ -261,6 +265,11 @@ impl SqzEngine {
         }
 
         let mut result = pipeline.compress(input, &ctx, &aggressive)?;
+        // Persist every dropped segment so its §ref§ marker resolves.
+        self.store_dropped_segments(&result);
+        // Plain verify (no segment-loss sentinel): omission is what
+        // aggressive mode opted into. The other invariants (error lines,
+        // paths, numbers, retention) still force the fallback.
         let verify = Verifier::verify(input, &result.data);
         let fallback = verify.fallback_triggered;
         result.verify = Some(verify);
@@ -270,6 +279,34 @@ impl SqzEngine {
             return self.compress_safe(input, &pipeline, &ctx);
         }
         Ok(result)
+    }
+
+    /// Persist entropy-truncation drops in the dedup cache so their inline
+    /// `§ref:HASH§` markers resolve via `sqz expand` (sqz-oomz). Best-effort:
+    /// a store failure must not fail the compression, but it is reported —
+    /// a silently dangling ref would be the old unrecoverable-loss bug again.
+    fn store_dropped_segments(&self, result: &CompressedContent) {
+        for seg in &result.dropped_segments {
+            let stored = CompressedContent {
+                data: seg.text.clone(),
+                tokens_compressed: (seg.text.len() as u32 + 3) / 4,
+                tokens_original: (seg.text.len() as u32 + 3) / 4,
+                stages_applied: vec![],
+                compression_ratio: 1.0,
+                provenance: Provenance {
+                    label: Some("dropped-segment".to_string()),
+                    ..Default::default()
+                },
+                verify: None,
+                dropped_segments: vec![],
+            };
+            if let Err(e) = self.cache_manager.store_compressed(seg.text.as_bytes(), &stored) {
+                eprintln!(
+                    "[sqz] warning: could not store dropped segment §ref:{}§ — expand will not resolve it: {e}",
+                    &seg.hash[..16]
+                );
+            }
+        }
     }
 
     /// Safe-mode compression: minimal transforms only (ANSI strip + condense).
@@ -326,7 +363,8 @@ impl SqzEngine {
         };
 
         let mut result = pipeline.compress(input, ctx, &safe_preset)?;
-        let verify = Verifier::verify(input, &result.data);
+        // Safe mode promises to preserve everything — strict verify.
+        let verify = Verifier::verify_lossless(input, &result.data);
         result.verify = Some(verify);
         result.provenance = Provenance {
             label: Some("safe-fallback".to_string()),
@@ -634,6 +672,53 @@ repositories. Authored plans for this one go in `docs/plans/`.
             "aggressive mode applied no lossy post transform; stages: {:?}",
             result.stages_applied
         );
+    }
+
+    #[test]
+    fn aggressive_omission_is_recoverable_via_expand() {
+        // sqz-oomz: aggressive mode may drop segments, but every drop must
+        // leave a `§ref:HASH§` handle whose content `sqz expand` can recover.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("sessions.db");
+        let engine = SqzEngine::with_preset_and_store(crate::preset::Preset::default(), &db)
+            .expect("engine init");
+
+        let result = engine
+            .compress_with_mode(OMISSION_FIXTURE, crate::confidence_router::CompressionMode::Aggressive)
+            .unwrap();
+        assert!(
+            result.data.contains("§ref:"),
+            "aggressive omission left no ref handle; output:\n{}",
+            result.data
+        );
+        assert!(
+            !result.data.contains("omitted]"),
+            "bare count marker still present; output:\n{}",
+            result.data
+        );
+
+        // Every ref in the output must resolve to stored bytes.
+        let mut resolved = 0;
+        for part in result.data.split("§ref:").skip(1) {
+            let prefix: String = part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            let expanded = engine
+                .cache_manager()
+                .expand_prefix(&prefix)
+                .expect("expand should not error")
+                .unwrap_or_else(|| panic!("dangling ref §ref:{prefix}§ — segment not stored"));
+            match expanded {
+                crate::cache_manager::ExpandResult::Original { bytes, .. } => {
+                    let text = String::from_utf8(bytes).expect("utf8 segment");
+                    assert!(
+                        OMISSION_FIXTURE.contains(&text),
+                        "expanded segment is not a substring of the input: {text:?}"
+                    );
+                }
+                other => panic!("expected original bytes, got {other:?}"),
+            }
+            resolved += 1;
+        }
+        assert!(resolved > 0, "fixture must drop at least one segment under aggressive");
     }
 
     #[test]

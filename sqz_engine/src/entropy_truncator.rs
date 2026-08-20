@@ -47,6 +47,17 @@ pub struct ScoredSegment {
     pub kept: bool,
 }
 
+/// A segment dropped by truncation, with the hash behind its inline
+/// `§ref:HASH§` marker. The caller is responsible for storing the text in
+/// the dedup cache so `sqz expand` can resolve the marker (sqz-oomz).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DroppedSegment {
+    /// Full SHA-256 hex of the segment text (the marker carries the first 16 chars).
+    pub hash: String,
+    /// The dropped segment text.
+    pub text: String,
+}
+
 /// Result of entropy-weighted truncation.
 #[derive(Debug, Clone)]
 pub struct EntropyTruncResult {
@@ -56,6 +67,8 @@ pub struct EntropyTruncResult {
     pub segments: Vec<ScoredSegment>,
     /// Number of segments dropped.
     pub segments_dropped: usize,
+    /// Dropped segments, in input order, for the caller to store.
+    pub dropped_segments: Vec<DroppedSegment>,
     /// Entropy threshold used.
     pub threshold: f64,
 }
@@ -94,6 +107,7 @@ impl EntropyTruncator {
                     })
                     .collect(),
                 segments_dropped: 0,
+                dropped_segments: vec![],
                 threshold: 0.0,
             });
         }
@@ -156,24 +170,36 @@ impl EntropyTruncator {
 
         let segments_dropped = total - kept_count;
 
-        // Build output
-        let kept_texts: Vec<&str> = scored
+        // Build output in input order. A dropped segment is replaced inline
+        // by a `§ref:HASH§` marker — the same recoverable contract as dedup —
+        // rather than silently vanishing behind a bare count (sqz-oomz).
+        use sha2::{Digest, Sha256};
+        let mut dropped_segments = Vec::with_capacity(segments_dropped);
+        let parts: Vec<String> = scored
             .iter()
-            .filter(|s| s.kept)
-            .map(|s| s.text.as_str())
+            .map(|s| {
+                if s.kept {
+                    s.text.clone()
+                } else {
+                    let mut hasher = Sha256::new();
+                    hasher.update(s.text.as_bytes());
+                    let hash = format!("{:x}", hasher.finalize());
+                    let marker = format!("§ref:{}§", &hash[..16]);
+                    dropped_segments.push(DroppedSegment {
+                        hash,
+                        text: s.text.clone(),
+                    });
+                    marker
+                }
+            })
             .collect();
-
-        let mut text = kept_texts.join("\n\n");
-        if segments_dropped > 0 {
-            text.push_str(&format!(
-                "\n[{segments_dropped} low-information segments omitted]"
-            ));
-        }
+        let text = parts.join("\n\n");
 
         Ok(EntropyTruncResult {
             text,
             segments: scored,
             segments_dropped,
+            dropped_segments,
             threshold,
         })
     }
@@ -374,6 +400,62 @@ mod tests {
         let result = trunc.truncate_string("hello world").unwrap();
         assert_eq!(result.text, "hello world");
         assert_eq!(result.segments_dropped, 0);
+    }
+
+    #[test]
+    fn dropped_segments_get_inline_ref_markers() {
+        // sqz-oomz: a dropped segment must leave a `§ref:HASH§` handle at its
+        // position — same contract as dedup, resolvable via `sqz expand` —
+        // instead of a bare "[N … omitted]" count with no recovery path.
+        let trunc = EntropyTruncator::new();
+        let varied = "The quick brown fox jumps over the lazy dog with many different words and characters.";
+        let repetitive = "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa";
+        let text = format!("{varied}\n\n{repetitive}\n\n{varied} again\n\n{repetitive} tail\n\n{varied} once more");
+
+        let result = trunc.truncate_string(&text).unwrap();
+        assert!(result.segments_dropped > 0, "fixture must drop at least one segment");
+        assert_eq!(
+            result.dropped_segments.len(),
+            result.segments_dropped,
+            "every dropped segment must be returned for storage"
+        );
+        assert!(
+            !result.text.contains("omitted]"),
+            "count marker replaced by refs; output:\n{}",
+            result.text
+        );
+        for seg in &result.dropped_segments {
+            assert_eq!(seg.hash.len(), 64, "full sha256 hex expected");
+            let marker = format!("§ref:{}§", &seg.hash[..16]);
+            assert!(
+                result.text.contains(&marker),
+                "missing inline marker {marker}; output:\n{}",
+                result.text
+            );
+            // Hash must actually be sha256(text) so `sqz expand` finds it.
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(seg.text.as_bytes());
+            assert_eq!(seg.hash, format!("{:x}", hasher.finalize()));
+        }
+    }
+
+    #[test]
+    fn kept_segments_survive_in_order_around_ref_markers() {
+        let trunc = EntropyTruncator::new();
+        let varied = "The quick brown fox jumps over the lazy dog with many different words and characters.";
+        let repetitive = "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa";
+        let text = format!("{varied}\n\n{repetitive}\n\n{varied} again");
+
+        let result = trunc.truncate_string(&text).unwrap();
+        // Whatever was kept appears in original order.
+        let kept: Vec<&str> = result.segments.iter().filter(|s| s.kept).map(|s| s.text.as_str()).collect();
+        let mut pos = 0usize;
+        for k in kept {
+            let found = result.text[pos..].find(k).map(|i| i + pos);
+            assert!(found.is_some(), "kept segment lost or reordered: {k}");
+            pos = found.unwrap();
+        }
     }
 
     #[test]
