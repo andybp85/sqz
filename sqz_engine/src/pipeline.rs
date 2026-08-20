@@ -105,12 +105,14 @@ impl CompressionPipeline {
 
         // Post-stage processing: apply advanced compression techniques.
         // These are lossy (a dropped segment has no §ref§ handle), so they
-        // are gated by the preset — safe mode disables them entirely.
+        // are strictly opt-in: an unset preset key means disabled. Only an
+        // explicit enabled=true — aggressive mode, or a preset that asks for
+        // it — reaches these paths.
         let post_transforms = preset
             .compression
             .post_transforms
             .as_ref()
-            .is_none_or(|c| c.enabled);
+            .is_some_and(|c| c.enabled);
 
         let is_json = ToonEncoder::is_json(&content.raw);
 
@@ -531,6 +533,29 @@ mod tests {
             assert!(
                 !result.stages_applied.contains(&stage.to_owned()),
                 "post transform {stage} ran while disabled"
+            );
+        }
+    }
+
+    #[test]
+    fn compress_post_transforms_unset_defaults_to_disabled() {
+        // A preset that never mentions post_transforms must not get lossy
+        // omission: a dropped segment has no §ref§ handle, so lossy is
+        // strictly opt-in (explicit enabled=true, e.g. aggressive mode).
+        let preset = default_preset();
+        assert!(preset.compression.post_transforms.is_none());
+        let pipeline = CompressionPipeline::new(&preset);
+
+        let varied = "The quick brown fox jumps over the lazy dog with many different words.";
+        let repetitive = "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa";
+        let text = format!("{varied}\n\n{repetitive}\n\n{varied} again\n\n{repetitive} tail\n\n{varied} once more\n\n{repetitive} end\n\n{varied} final");
+        assert!(text.len() > 500);
+
+        let result = pipeline.compress(&text, &ctx(), &preset).unwrap();
+        for stage in ["entropy_truncate", "token_prune", "rle", "sliding_window_dedup", "json_projection"] {
+            assert!(
+                !result.stages_applied.contains(&stage.to_owned()),
+                "lossy post transform {stage} ran without explicit opt-in"
             );
         }
     }

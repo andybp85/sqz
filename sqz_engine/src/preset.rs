@@ -164,9 +164,9 @@ pub struct CompressionConfig {
     pub custom_transforms: Option<CustomTransformsConfig>,
     /// Lossy post-stage transforms applied after the configured stages:
     /// JSON projection, RLE, sliding-window dedup, entropy truncation, and
-    /// token pruning. `None` means enabled (the standard pipeline). Safe
-    /// mode disables them — a dropped segment has no `sqz expand` handle,
-    /// so "preserve everything" must not reach those paths.
+    /// token pruning. A dropped segment has no `sqz expand` handle, so these
+    /// are strictly opt-in: `None` means disabled. Aggressive mode (or an
+    /// explicit `enabled = true` in a preset file) turns them on.
     #[serde(default)]
     pub post_transforms: Option<PostTransformsConfig>,
 }
@@ -411,7 +411,8 @@ impl Default for Preset {
                     summary_template: "... and {remaining} more items".to_string(),
                 }),
                 custom_transforms: Some(CustomTransformsConfig { enabled: true }),
-                post_transforms: Some(PostTransformsConfig { enabled: true }),
+                // Unset = lossy omission disabled; aggressive mode opts in.
+                post_transforms: None,
             },
             tool_selection: ToolSelectionConfig {
                 max_tools: 5,

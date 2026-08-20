@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Lossy segment omission is now strictly opt-in** — the lossy post-stage
+  transforms (JSON projection, RLE, sliding-window dedup, entropy truncation,
+  token pruning) no longer run in default or auto mode: an unset
+  `compression.post_transforms` key now means *disabled*, reversing the 1.6.3
+  default. A dropped segment has no `sqz expand` handle, so default mode
+  silently losing content was unrecoverable by construction
+  (`docs/evidence-bcst-1.6.3.md`). Explicit `--mode aggressive` still applies
+  them, and a preset with `post_transforms.enabled = true` opts in regardless
+  of mode. Expect lower reduction percentages on long prose in default mode.
+
+- **Hook path no longer escalates to aggressive under session pressure** —
+  the CLI proxy (`sqz compress --cmd …`, the path every hooked Bash command
+  takes) escalated to aggressive mode above 80k tokens/30min, which dropped
+  segments from hooked output non-deterministically across runs. The hook's
+  consumer cannot opt in or out, so the escalation is removed; the pressure
+  metric stays in the session store but no longer selects the mode.
+
+### Fixed
+
+- **Generated CLAUDE.md overstated `SQZ_NO_DEDUP=1`** — the Claude Code
+  integration template claimed the variable gives "uncompressed output"; it
+  only suppresses `§ref:` emission. The template now states the limit and
+  that it is not a way to get byte-exact output.
+
 ## [1.6.3] — 2026-08-20
 
 ### Added

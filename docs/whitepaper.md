@@ -70,6 +70,12 @@ Inspired by research on adaptive compression rate allocation [9, 10], sqz dynami
 
 This implements the core finding from ACC-RAG [10] that static compression rates are suboptimal: early in a session detail preservation matters more, while late in a session token scarcity demands harder compression.
 
+> **Revised (1.7):** pressure-based escalation to aggressive mode was removed from the hook path. Aggressive mode's
+> post transforms drop whole segments with no `sqz expand` handle, and the hook's consumer cannot opt in or out — in
+> practice escalation meant hooked commands lost content non-deterministically under load
+> (see `docs/evidence-bcst-1.6.3.md`). Lossy compression is now reachable only via explicit `--mode aggressive`;
+> the pressure metric remains available in the session store but no longer drives mode selection.
+
 ### 2.4 Entropy-Based Safety Routing
 
 Not all content should be compressed. Stack traces contain exact line numbers that compression could corrupt. Configuration files with credentials should not be parsed and reformatted. Migration SQL must be preserved byte-exact.

@@ -311,28 +311,20 @@ impl CliProxy {
     }
 
     /// Internal: run `output` through the engine pipeline.
-    /// Uses adaptive compression: escalates to aggressive mode when
-    /// session token pressure is high (research-backed: ACC-RAG, ACON).
+    ///
+    /// This is the hook path (`sqz compress --cmd …` emits no `--mode`), so
+    /// it must never reach lossy segment omission: a dropped segment has no
+    /// `sqz expand` handle, and the hook's consumer cannot opt in or out.
+    /// The adaptive pressure system used to escalate to aggressive mode here
+    /// (>80k tokens/30min); that silently dropped content from hooked
+    /// commands, non-deterministically across runs. Aggressive is now only
+    /// reachable via explicit `--mode aggressive`.
     fn compress_output(
         &self,
         _cmd: &str,
         output: &str,
     ) -> sqz_engine::Result<CompressedContent> {
-        // Adaptive pressure: check how many tokens have been injected
-        // in the last 30 minutes. If above threshold, compress harder.
-        let pressure = self.engine.session_store()
-            .session_pressure(30)
-            .unwrap_or(0);
-
-        // Thresholds based on typical 200k context windows:
-        // >80k tokens in 30min = high pressure → aggressive mode
-        // >120k tokens in 30min = critical → aggressive mode
-        if pressure > 80_000 {
-            eprintln!("[sqz] adaptive: high session pressure ({} tokens/30min), escalating compression", pressure);
-            self.engine.compress_with_mode(output, sqz_engine::CompressionMode::Aggressive)
-        } else {
-            self.engine.compress(output)
-        }
+        self.engine.compress(output)
     }
 
     // ── Cross-command context references ──────────────────────────────────
@@ -528,6 +520,62 @@ mod tests {
         let result = proxy.intercept_output("git", "");
         // Empty input may compress to empty — just ensure no panic.
         let _ = result;
+    }
+
+    #[test]
+    fn hook_path_never_omits_under_session_pressure() {
+        // The Bash hook pipes through this proxy with no --mode; the adaptive
+        // pressure system used to escalate it to aggressive (lossy) compression.
+        // A dropped segment has no §ref§ handle, so the hook path must never
+        // omit content — regardless of session pressure.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("sessions.db");
+        let engine = sqz_engine::SqzEngine::with_preset_and_store(
+            sqz_engine::preset::Preset::default(),
+            &db,
+        )
+        .expect("engine init");
+        // Simulate a busy session: >80k tokens logged in the last 30 minutes.
+        engine
+            .session_store()
+            .log_compression_with_project(120_000, 120_000, &[], "test", None)
+            .expect("log pressure");
+        let proxy = CliProxy::with_engine(engine);
+
+        // README-shaped markdown from docs/evidence-bcst-1.6.3.md § Reproduction.
+        let fixture = "\
+- Session state (`projects/`, `history.jsonl`) is large, and the harness rewrites it constantly.
+- `python/` is the shared skills venv. Its pinned lock lives in `skills/managing-python-env/requirements.txt`.
+- `skills/` is a separate repository at <https://github.com/example/ai-skills>.
+- `platform.md` and `settings.local.json` hold machine-local or private values.
+
+`plans/` is also untracked: plan mode writes it with generated filenames, and those plans usually describe other
+repositories. Authored plans for this one go in `docs/plans/`.
+
+## Setting up a new machine
+
+1. Clone this repository to `~/.claude`.
+1. Clone the skills repository into `~/.claude/skills`.
+1. Build the Python venv:
+
+    ```bash
+    python3 -m venv ~/.claude/python    # any Python >= 3.13
+    ```
+
+1. Point every repository on the machine at the hook dispatcher:
+";
+
+        let out = proxy.intercept_output("sed", fixture);
+        for marker in [
+            "## Setting up a new machine",
+            "python3 -m venv",
+            "Point every repository on the machine",
+        ] {
+            assert!(
+                out.contains(marker),
+                "hook path dropped a segment containing {marker:?} under pressure; output:\n{out}"
+            );
+        }
     }
 
     #[test]

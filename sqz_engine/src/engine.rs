@@ -220,25 +220,56 @@ impl SqzEngine {
     /// Compress with explicit mode override, bypassing the confidence router.
     ///
     /// - `CompressionMode::Safe` → safe pipeline only (ANSI strip + condense)
-    /// - `CompressionMode::Default` → standard pipeline
-    /// - `CompressionMode::Aggressive` → standard pipeline (aggressive preset TBD)
+    /// - `CompressionMode::Default` → standard pipeline, no lossy post transforms
+    /// - `CompressionMode::Aggressive` → standard pipeline + lossy post transforms
+    ///   (segment omission, token pruning) — the explicit opt-in to losing content
     pub fn compress_with_mode(&self, input: &str, mode: crate::confidence_router::CompressionMode) -> Result<CompressedContent> {
+        match mode {
+            crate::confidence_router::CompressionMode::Safe => {
+                let pipeline = self.pipeline.lock()
+                    .map_err(|_| SqzError::Other("pipeline lock poisoned".into()))?;
+                let ctx = crate::pipeline::SessionContext {
+                    session_id: "engine".to_string(),
+                };
+                self.compress_safe(input, &pipeline, &ctx)
+            }
+            crate::confidence_router::CompressionMode::Default => self.compress(input),
+            crate::confidence_router::CompressionMode::Aggressive => self.compress_aggressive(input),
+        }
+    }
+
+    /// Aggressive-mode compression: the standard pipeline with lossy post
+    /// transforms forced on. Only explicit `--mode aggressive` lands here —
+    /// auto routing and the hook path never do, because a dropped segment
+    /// has no `sqz expand` handle.
+    fn compress_aggressive(&self, input: &str) -> Result<CompressedContent> {
+        // Same lock order as compress(): preset, then pipeline.
+        let preset = self.preset.lock()
+            .map_err(|_| SqzError::Other("preset lock poisoned".into()))?;
         let pipeline = self.pipeline.lock()
             .map_err(|_| SqzError::Other("pipeline lock poisoned".into()))?;
         let ctx = crate::pipeline::SessionContext {
             session_id: "engine".to_string(),
         };
 
-        match mode {
-            crate::confidence_router::CompressionMode::Safe => {
-                self.compress_safe(input, &pipeline, &ctx)
-            }
-            _ => {
-                // Default and Aggressive: run normal pipeline + verify
-                drop(pipeline); // release lock before calling compress()
-                self.compress(input)
-            }
+        let mut aggressive = preset.clone();
+        drop(preset);
+        // Respect an explicit preset opt-out; unset means "mode decides".
+        if aggressive.compression.post_transforms.is_none() {
+            aggressive.compression.post_transforms =
+                Some(crate::preset::PostTransformsConfig { enabled: true });
         }
+
+        let mut result = pipeline.compress(input, &ctx, &aggressive)?;
+        let verify = Verifier::verify(input, &result.data);
+        let fallback = verify.fallback_triggered;
+        result.verify = Some(verify);
+        if fallback && result.data != input {
+            eprintln!("[sqz] fallback: verifier confidence {:.2} below threshold — re-compressing in safe mode",
+                result.verify.as_ref().map(|v| v.confidence).unwrap_or(0.0));
+            return self.compress_safe(input, &pipeline, &ctx);
+        }
+        Ok(result)
     }
 
     /// Safe-mode compression: minimal transforms only (ANSI strip + condense).
@@ -520,6 +551,89 @@ mod tests {
         let garbage = "\x00\x01\x02\x7f invalid control chars \t\n\r";
         let result = engine.compress_or_passthrough(garbage);
         assert!(!result.data.is_empty());
+    }
+
+    /// README-shaped markdown from docs/evidence-bcst-1.6.3.md § Reproduction.
+    /// On 1.6.3 default/auto dropped the heading, a numbered step, and the
+    /// whole fenced code block — leaving valid-looking markdown behind.
+    const OMISSION_FIXTURE: &str = "\
+- Session state (`projects/`, `history.jsonl`) is large, and the harness rewrites it constantly.
+- `python/` is the shared skills venv. Its pinned lock lives in `skills/managing-python-env/requirements.txt`.
+- `skills/` is a separate repository at <https://github.com/example/ai-skills>.
+- `platform.md` and `settings.local.json` hold machine-local or private values.
+
+`plans/` is also untracked: plan mode writes it with generated filenames, and those plans usually describe other
+repositories. Authored plans for this one go in `docs/plans/`.
+
+## Setting up a new machine
+
+1. Clone this repository to `~/.claude`.
+1. Clone the skills repository into `~/.claude/skills`.
+1. Build the Python venv:
+
+    ```bash
+    python3 -m venv ~/.claude/python    # any Python >= 3.13
+    ```
+
+1. Point every repository on the machine at the hook dispatcher:
+";
+
+    /// Lines evidence showed vanishing in default mode on 1.6.3.
+    const OMISSION_MARKERS: &[&str] = &[
+        "## Setting up a new machine",
+        "python3 -m venv",
+        "Point every repository on the machine",
+    ];
+
+    #[test]
+    fn default_mode_never_drops_segments() {
+        let engine = SqzEngine::new().unwrap();
+        let result = engine
+            .compress_with_mode(OMISSION_FIXTURE, crate::confidence_router::CompressionMode::Default)
+            .unwrap();
+        for marker in OMISSION_MARKERS {
+            assert!(
+                result.data.contains(marker),
+                "default mode dropped a segment containing {marker:?}; output:\n{}",
+                result.data
+            );
+        }
+        assert!(
+            !result.data.contains("omitted"),
+            "default mode emitted an omission marker; output:\n{}",
+            result.data
+        );
+    }
+
+    #[test]
+    fn auto_mode_never_drops_segments() {
+        // compress() is the hook path: `sqz compress --cmd …` emits no --mode,
+        // so whatever this does is what every hooked Bash call gets.
+        let engine = SqzEngine::new().unwrap();
+        let result = engine.compress(OMISSION_FIXTURE).unwrap();
+        for marker in OMISSION_MARKERS {
+            assert!(
+                result.data.contains(marker),
+                "auto mode dropped a segment containing {marker:?}; output:\n{}",
+                result.data
+            );
+        }
+    }
+
+    #[test]
+    fn aggressive_mode_keeps_lossy_post_transforms() {
+        // Explicit --mode aggressive is the documented opt-in to lossy
+        // omission; it must keep working when default turns it off.
+        let engine = SqzEngine::new().unwrap();
+        let result = engine
+            .compress_with_mode(OMISSION_FIXTURE, crate::confidence_router::CompressionMode::Aggressive)
+            .unwrap();
+        let lossy = ["json_projection", "rle", "sliding_window_dedup", "entropy_truncate", "token_prune"];
+        assert!(
+            result.stages_applied.iter().any(|s| lossy.contains(&s.as_str())),
+            "aggressive mode applied no lossy post transform; stages: {:?}",
+            result.stages_applied
+        );
     }
 
     #[test]
