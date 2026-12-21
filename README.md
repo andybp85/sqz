@@ -139,6 +139,15 @@ cargo install sqz-cli sqz-mcp
 
 `sqz-cli` provides the `sqz` binary; `sqz-mcp` provides the MCP server. `sqz-engine` is a library dependency — it compiles automatically and does not need to be installed separately.
 
+**Update from this fork (no local checkout needed):**
+
+```sh
+cargo install --git https://github.com/andybp85/sqz --force sqz-cli sqz-mcp
+sqz --version
+```
+
+Cargo clones `main`, builds both binaries, and replaces the copies in `~/.cargo/bin`. Do not use `cargo install sqz-cli` for this fork: that command installs the upstream release from crates.io and replaces the fork build. To install a release tag, add `--tag vX.Y.Z`. If a release changes hook or plugin files, run `sqz init --global` again after the update.
+
 **Build from source** (`cargo install sqz-cli`) works too, but needs a C toolchain:
 
 - Linux: `build-essential` (apt) or equivalent
